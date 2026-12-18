@@ -1,17 +1,18 @@
 """
-watch_production_line.py
-========================
-A small, queue-based simulation of an analog watch production line.
+Production-line simulation for configurable analog-watch work orders.
 """
 
 from __future__ import annotations
 
 import random
+import time
 from abc import ABC, abstractmethod
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Deque, Optional
+
+from work_orders import BASE_DEFECT_RATE, COMPONENT_NAMES, DEFAULT_PARTS
 
 
 class Quality(Enum):
@@ -19,31 +20,36 @@ class Quality(Enum):
     DEFECTIVE = auto()
 
 
+class WatchType(Enum):
+    ANALOG = "Analog"
+    AUTOMATIC = "Automatic"
+    CHRONOMETER = "Chronometer"
+
+
 @dataclass
 class Component:
     name: str
     serial: int
     quality: Quality = Quality.OK
+    variant: str = ""
+    machine: str = ""
+    timestamp: float = field(default_factory=time.time)
 
 
 @dataclass
 class Watch:
     serial: int
-    case: Optional[Component] = None
-    dial: Optional[Component] = None
-    movement: Optional[Component] = None
-    hands: Optional[Component] = None
-    crystal: Optional[Component] = None
-    strap: Optional[Component] = None
+    components: dict[str, Component] = field(default_factory=dict)
     quality: Quality = Quality.OK
-    calibrated: bool = False
     packaged: bool = False
+    calibrated: bool = False
+    watch_type: WatchType = WatchType.ANALOG
+    order_number: int = 0
+    order_name: str = ""
+    timestamp: float = field(default_factory=time.time)
 
     def is_complete(self) -> bool:
-        return all((
-            self.case, self.dial, self.movement,
-            self.hands, self.crystal, self.strap,
-        ))
+        return all(self.components.get(name) for name in COMPONENT_NAMES)
 
 
 class Station(ABC):
@@ -65,13 +71,21 @@ class Station(ABC):
         )
 
     def log(self, message: str) -> None:
-        print(f"[{self.name:<18}] {message}")
+        print(f"[{self.name:<20}] {message}")
 
 
 class ComponentMaker(Station):
-    def __init__(self, component_name: str, defect_rate: float = 0.05):
+    def __init__(
+        self,
+        component_name: str,
+        defect_rate: float = 0.05,
+        variant: str = "",
+        machine_id: str = "",
+    ):
         super().__init__(name=f"Make {component_name}", defect_rate=defect_rate)
         self.component_name = component_name
+        self.variant = variant
+        self.machine_id = machine_id or f"MKR-{component_name.upper()}-1"
         self._counter = 0
 
     def process(self, _ignored=None) -> Component:
@@ -81,6 +95,9 @@ class ComponentMaker(Station):
             name=self.component_name,
             serial=self._counter,
             quality=self._maybe_defect(),
+            variant=self.variant,
+            machine=self.machine_id,
+            timestamp=time.time(),
         )
         self.log(
             f"produced {component.name}#{component.serial} "
@@ -105,26 +122,32 @@ class AssemblyStation(Station):
         super().__init__(name="Assembly", defect_rate=defect_rate)
         self._counter = 0
 
-    def process(self, parts: dict[str, Component]) -> Watch:
+    def process(
+        self,
+        components: dict[str, Component],
+        watch_type: WatchType = WatchType.ANALOG,
+        order_number: int = 0,
+        order_name: str = "",
+    ) -> Watch:
         self._counter += 1
         self.processed += 1
         watch = Watch(
             serial=self._counter,
-            case=parts["case"],
-            dial=parts["dial"],
-            movement=parts["movement"],
-            hands=parts["hands"],
-            crystal=parts["crystal"],
-            strap=parts["strap"],
+            components=components,
             quality=self._maybe_defect(),
+            watch_type=watch_type,
+            order_number=order_number,
+            order_name=order_name or watch_type.value,
+            timestamp=time.time(),
         )
-        self.log(f"assembled Watch#{watch.serial} -> {watch.quality.name}")
+        self.log(
+            f"assembled {watch.order_name} #{watch.serial} "
+            f"-> {watch.quality.name}"
+        )
         return watch
 
 
 class TimekeepingTest(Station):
-    """Checks the assembled movement and calibrates the watch."""
-
     def __init__(self, defect_rate: float = 0.04):
         super().__init__(name="Timekeeping", defect_rate=defect_rate)
 
@@ -142,13 +165,13 @@ class TimekeepingTest(Station):
 class FinalInspection(Station):
     def process(self, watch: Watch) -> Optional[Watch]:
         self.processed += 1
-        if not watch.is_complete() or watch.quality is Quality.DEFECTIVE:
+        if (
+            not watch.is_complete()
+            or watch.quality is Quality.DEFECTIVE
+            or not watch.calibrated
+        ):
             self.rejected += 1
             self.log(f"REJECT Watch#{watch.serial}")
-            return None
-        if not watch.calibrated:
-            self.rejected += 1
-            self.log(f"REJECT Watch#{watch.serial} - not calibrated")
             return None
         self.log(f"pass   Watch#{watch.serial}")
         return watch
@@ -166,11 +189,32 @@ class Packaging(Station):
 
 
 class ProductionLine:
-    COMPONENT_NAMES = ("case", "dial", "movement", "hands", "crystal", "strap")
+    COMPONENT_NAMES = COMPONENT_NAMES
 
-    def __init__(self):
-        self.makers = {name: ComponentMaker(name) for name in self.COMPONENT_NAMES}
-        self.qcs = {
+    def __init__(
+        self,
+        watch_type: WatchType = WatchType.ANALOG,
+        order_number: int = 0,
+        order_name: str = "",
+        part_variants: Optional[dict[str, str]] = None,
+        defect_multipliers: Optional[dict[str, float]] = None,
+    ):
+        self.watch_type = watch_type
+        self.order_number = order_number
+        self.order_name = order_name or watch_type.value
+        variants = part_variants or DEFAULT_PARTS
+        multipliers = defect_multipliers or {}
+
+        self.makers: dict[str, ComponentMaker] = {
+            name: ComponentMaker(
+                name,
+                defect_rate=BASE_DEFECT_RATE[name] * multipliers.get(name, 1.0),
+                variant=variants.get(name, ""),
+                machine_id=f"MKR-{name.upper()}-{order_number or 1}",
+            )
+            for name in self.COMPONENT_NAMES
+        }
+        self.qcs: dict[str, QualityControl] = {
             name: QualityControl(name=f"QC {name}")
             for name in self.COMPONENT_NAMES
         }
@@ -192,8 +236,12 @@ class ProductionLine:
                     self.bins[name].append(inspected)
 
     def _assemble_one(self) -> Optional[Watch]:
-        parts = {name: self.bins[name].popleft() for name in self.COMPONENT_NAMES}
-        watch = self.assembly.process(parts)
+        components = {
+            name: self.bins[name].popleft() for name in self.COMPONENT_NAMES
+        }
+        watch = self.assembly.process(
+            components, self.watch_type, self.order_number, self.order_name,
+        )
         watch = self.timekeeping.process(watch)
         if watch is None:
             return None
@@ -205,7 +253,7 @@ class ProductionLine:
     def run(self, target: int) -> None:
         if target < 0:
             raise ValueError("target must be zero or greater")
-        print(f"\n=== Starting production: target = {target} watches ===\n")
+        print(f"\n=== {self.order_name}: target = {target} watches ===\n")
         while len(self.shipped) < target:
             self._refill_bins()
             watch = self._assemble_one()
@@ -214,7 +262,7 @@ class ProductionLine:
         self._report()
 
     def _report(self) -> None:
-        print("\n=== Production report ===")
+        print(f"\n=== {self.order_name} — Production Report ===")
         stations: list[Station] = [
             *self.makers.values(),
             *self.qcs.values(),
@@ -225,10 +273,10 @@ class ProductionLine:
         ]
         for station in stations:
             print(
-                f"{station.name:<18} processed={station.processed:<4} "
+                f"  {station.name:<20} processed={station.processed:<4} "
                 f"rejected={station.rejected}"
             )
-        print(f"\nShipped watches: {len(self.shipped)}")
+        print(f"\n  Boxed: {len(self.shipped)}")
 
 
 if __name__ == "__main__":
