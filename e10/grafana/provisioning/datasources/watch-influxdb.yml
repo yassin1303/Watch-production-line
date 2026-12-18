@@ -1,0 +1,16 @@
+apiVersion: 1
+
+datasources:
+  - name: Watch InfluxDB
+    uid: watch-influxdb
+    type: influxdb
+    access: proxy
+    url: http://influxdb:8086
+    isDefault: true
+    jsonData:
+      version: Flux
+      organization: watch-line
+      defaultBucket: watch-production
+      tlsSkipVerify: false
+    secureJsonData:
+      token: $INFLUX_TOKEN

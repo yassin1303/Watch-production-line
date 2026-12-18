@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: Watch Production
+    orgId: 1
+    folder: Watch Line
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /var/lib/grafana/dashboards

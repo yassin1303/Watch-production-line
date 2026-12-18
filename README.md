@@ -33,5 +33,26 @@ python anim.py
 
 This writes `watch_production_line.gif` next to `anim.py`.
 
-The project intentionally contains five files, matching the supplied
-ball-pen project: this README, three Python scripts, and the generated GIF.
+## Docker and Grafana E10 monitoring
+
+The watch E10 stack runs a simulated watch-line telemetry producer in a Docker
+container named `watch`, stores samples in InfluxDB, and automatically
+provisions a Grafana dashboard with eight time-series panels: boxed watches,
+rejects, first-pass yield, production rate, line speed, timekeeping error,
+calibration-bench temperature, and line state.
+
+1. Copy `e10/.env.example` to `e10/.env` and set unique values for all three
+   passwords/tokens.
+2. Open a terminal in `e10` and start the services:
+
+   ```powershell
+   docker compose up -d --build
+   ```
+
+3. Open Grafana at `http://localhost:13000` (or the configured `GRAFANA_PORT`),
+   sign in as `admin` using the password from `e10/.env`, and open the
+   **Watch Production Line** dashboard.
+
+InfluxDB is available at `http://localhost:18086` (or the configured
+`INFLUXDB_PORT`). Stop services without deleting stored data with
+`docker compose down` from `e10`.
